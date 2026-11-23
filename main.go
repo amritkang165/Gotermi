@@ -4,9 +4,11 @@ import (
 	"bufio"
 	"encoding/json"
 	"fmt"
+	"io"
 	"math/rand"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"syscall"
 )
@@ -105,9 +107,7 @@ func savePet(pet Pet) {
 	}
 }
 
-func createNewPet() Pet {
-	reader := bufio.NewReader(os.Stdin)
-
+func createNewPet(reader *bufio.Reader) Pet {
 	fmt.Print(Cyan + "Name your pet: " + Reset)
 	name, _ := reader.ReadString('\n')
 	name = strings.TrimSpace(name)
@@ -131,12 +131,12 @@ func createNewPet() Pet {
 	return pet
 }
 
-func loadPet() Pet {
+func loadPet(reader *bufio.Reader) Pet {
 	data, err := os.ReadFile(getSaveFilePath())
 
 	if err != nil {
 		fmt.Println(Yellow + "No saved pet found. Let's create one." + Reset)
-		return createNewPet()
+		return createNewPet(reader)
 	}
 
 	var pet Pet
@@ -144,7 +144,7 @@ func loadPet() Pet {
 	err = json.Unmarshal(data, &pet)
 	if err != nil {
 		fmt.Println(Red + "Saved file is broken. Creating a new pet." + Reset)
-		return createNewPet()
+		return createNewPet(reader)
 	}
 
 	if pet.Name == "" {
@@ -245,7 +245,7 @@ func makeBar(value int) string {
 
 func showStatus(pet Pet) {
 	fmt.Println(Cyan + "\n╭────────────────────╮" + Reset)
-	fmt.Println(Bold+"  "+pet.Name+" 🌸"+Reset)
+	fmt.Println(Bold + "  " + pet.Name + " 🌸" + Reset)
 	fmt.Println(Cyan + "  ├────────────────────┤" + Reset)
 
 	fmt.Println(Purple+"  Level     "+Reset, pet.Level)
@@ -342,7 +342,8 @@ func showMenu() {
 }
 
 func main() {
-	pet := loadPet()
+	reader := bufio.NewReader(os.Stdin)
+	pet := loadPet(reader)
 	handleExitSignal(&pet)
 
 	fmt.Println(Bold + Cyan + "Welcome to Gotermi 🐹" + Reset)
@@ -354,9 +355,21 @@ func main() {
 	for {
 		showMenu()
 
-		var choice int
 		fmt.Print(Cyan + "Enter choice: " + Reset)
-		fmt.Scan(&choice)
+		line, err := reader.ReadString('\n')
+		if err != nil && (err != io.EOF || strings.TrimSpace(line) == "") {
+			fixStats(&pet)
+			savePet(pet)
+			if err != io.EOF {
+				fmt.Println(Red+"Error reading input:"+Reset, err)
+			}
+			break
+		}
+		choice, err := strconv.Atoi(strings.TrimSpace(line))
+		if err != nil {
+			fmt.Println(Red + "Invalid choice. Please pick 1-5." + Reset)
+			continue
+		}
 
 		if choice == 1 {
 			fixStats(&pet)
