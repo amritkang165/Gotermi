@@ -8,6 +8,7 @@ import (
 	"math/rand"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
@@ -93,18 +94,41 @@ func addXP(pet *Pet, amount int) {
 	}
 }
 
-func savePet(pet Pet) {
+func savePet(pet Pet) error {
 	data, err := json.MarshalIndent(pet, "", "  ")
 	if err != nil {
-		fmt.Println(Red+"Error converting pet to JSON:"+Reset, err)
-		return
+		return err
 	}
+	return writePetFile(getSaveFilePath(), data)
+}
 
-	err = os.WriteFile(getSaveFilePath(), data, 0644)
+// Write alongside the destination so a failed or interrupted save leaves the
+// previous file intact. Rename publishes the complete file in one operation.
+func writePetFile(path string, data []byte) error {
+	file, err := os.CreateTemp(filepath.Dir(path), ".pet-*.tmp")
 	if err != nil {
-		fmt.Println(Red+"Error saving pet:"+Reset, err)
-		return
+		return err
 	}
+	defer os.Remove(file.Name())
+	defer file.Close()
+	if _, err := file.Write(data); err != nil {
+		return err
+	}
+	if err := file.Sync(); err != nil {
+		return err
+	}
+	if err := file.Close(); err != nil {
+		return err
+	}
+	return os.Rename(file.Name(), path)
+}
+
+func saveAndReport(pet Pet) bool {
+	if err := savePet(pet); err != nil {
+		fmt.Println(Red+"Error saving pet:"+Reset, err)
+		return false
+	}
+	return true
 }
 
 func createNewPet(reader *bufio.Reader) Pet {
@@ -125,8 +149,9 @@ func createNewPet(reader *bufio.Reader) Pet {
 		XP:        0,
 	}
 
-	savePet(pet)
-	fmt.Println(Green + "New pet created successfully 🐹" + Reset)
+	if saveAndReport(pet) {
+		fmt.Println(Green + "New pet created successfully 🐹" + Reset)
+	}
 
 	return pet
 }
@@ -173,8 +198,9 @@ func handleExitSignal(pet *Pet) {
 		fmt.Println(Yellow + "Ctrl+C detected. Saving pet before exit..." + Reset)
 
 		fixStats(pet)
-		savePet(*pet)
-
+		if !saveAndReport(*pet) {
+			os.Exit(1)
+		}
 		fmt.Println(Green + "Pet saved successfully 💾" + Reset)
 		fmt.Println(Purple + "Bye bye from " + pet.Name + " 🐹" + Reset)
 
@@ -329,7 +355,7 @@ func afterAction(pet *Pet) {
 	checkMood(*pet)
 	showAsciiPet(*pet)
 	showStatus(*pet)
-	savePet(*pet)
+	saveAndReport(*pet)
 }
 
 func showMenu() {
@@ -359,7 +385,9 @@ func main() {
 		line, err := reader.ReadString('\n')
 		if err != nil && (err != io.EOF || strings.TrimSpace(line) == "") {
 			fixStats(&pet)
-			savePet(pet)
+			if !saveAndReport(pet) {
+				os.Exit(1)
+			}
 			if err != io.EOF {
 				fmt.Println(Red+"Error reading input:"+Reset, err)
 			}
@@ -391,7 +419,9 @@ func main() {
 
 		} else if choice == 5 {
 			fixStats(&pet)
-			savePet(pet)
+			if !saveAndReport(pet) {
+				continue
+			}
 			fmt.Println(Green + "Pet saved successfully 💾" + Reset)
 			fmt.Println(Purple + "Bye bye from " + pet.Name + " 🐹" + Reset)
 			break
