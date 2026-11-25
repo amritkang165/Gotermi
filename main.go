@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math/rand"
@@ -34,20 +35,20 @@ type Pet struct {
 	XP        int    `json:"xp"`
 }
 
-func getSaveFilePath() string {
+func getSaveFilePath() (string, error) {
 	homeDir, err := os.UserHomeDir()
 	if err != nil {
-		return "pet.json"
+		return "", fmt.Errorf("locate home directory: %w", err)
 	}
 
-	folderPath := homeDir + "/.gotermi"
+	folderPath := filepath.Join(homeDir, ".gotermi")
 
-	err = os.MkdirAll(folderPath, 0755)
+	err = os.MkdirAll(folderPath, 0700)
 	if err != nil {
-		return "pet.json"
+		return "", fmt.Errorf("open save directory: %w", err)
 	}
 
-	return folderPath + "/pet.json"
+	return filepath.Join(folderPath, "pet.json"), nil
 }
 
 func fixStats(pet *Pet) {
@@ -99,7 +100,11 @@ func savePet(pet Pet) error {
 	if err != nil {
 		return err
 	}
-	return writePetFile(getSaveFilePath(), data)
+	path, err := getSaveFilePath()
+	if err != nil {
+		return err
+	}
+	return writePetFile(path, data)
 }
 
 // Write alongside the destination so a failed or interrupted save leaves the
@@ -131,9 +136,12 @@ func saveAndReport(pet Pet) bool {
 	return true
 }
 
-func createNewPet(reader *bufio.Reader) Pet {
+func createNewPet(reader *bufio.Reader) (Pet, error) {
 	fmt.Print(Cyan + "Name your pet: " + Reset)
-	name, _ := reader.ReadString('\n')
+	name, err := reader.ReadString('\n')
+	if err != nil && (err != io.EOF || strings.TrimSpace(name) == "") {
+		return Pet{}, fmt.Errorf("read pet name: %w", err)
+	}
 	name = strings.TrimSpace(name)
 
 	if name == "" {
@@ -149,27 +157,34 @@ func createNewPet(reader *bufio.Reader) Pet {
 		XP:        0,
 	}
 
-	if saveAndReport(pet) {
-		fmt.Println(Green + "New pet created successfully 🐹" + Reset)
+	if err := savePet(pet); err != nil {
+		return Pet{}, fmt.Errorf("create pet save: %w", err)
 	}
+	fmt.Println(Green + "New pet created successfully 🐹" + Reset)
 
-	return pet
+	return pet, nil
 }
 
-func loadPet(reader *bufio.Reader) Pet {
-	data, err := os.ReadFile(getSaveFilePath())
-
+func loadPet(reader *bufio.Reader) (Pet, error) {
+	path, err := getSaveFilePath()
 	if err != nil {
+		return Pet{}, err
+	}
+	data, err := os.ReadFile(path)
+
+	if errors.Is(err, os.ErrNotExist) {
 		fmt.Println(Yellow + "No saved pet found. Let's create one." + Reset)
 		return createNewPet(reader)
 	}
+	if err != nil {
+		return Pet{}, fmt.Errorf("read save %s (left unchanged): %w", path, err)
+	}
 
-	var pet Pet
+	var pet *Pet
 
 	err = json.Unmarshal(data, &pet)
-	if err != nil {
-		fmt.Println(Red + "Saved file is broken. Creating a new pet." + Reset)
-		return createNewPet(reader)
+	if err != nil || pet == nil {
+		return Pet{}, fmt.Errorf("invalid save %s; restore or move this file before starting a new pet", path)
 	}
 
 	if pet.Name == "" {
@@ -180,10 +195,10 @@ func loadPet(reader *bufio.Reader) Pet {
 		pet.Level = 1
 	}
 
-	fixStats(&pet)
+	fixStats(pet)
 
 	fmt.Println(Green + "Loaded saved pet 💾" + Reset)
-	return pet
+	return *pet, nil
 }
 
 func handleExitSignal(pet *Pet) {
@@ -369,7 +384,11 @@ func showMenu() {
 
 func main() {
 	reader := bufio.NewReader(os.Stdin)
-	pet := loadPet(reader)
+	pet, err := loadPet(reader)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "Could not load pet:", err)
+		os.Exit(1)
+	}
 	handleExitSignal(&pet)
 
 	fmt.Println(Bold + Cyan + "Welcome to Gotermi 🐹" + Reset)
