@@ -1,15 +1,75 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
+
+func TestExitSignalSavesPetWhileWaitingForInput(t *testing.T) {
+	for _, sig := range []os.Signal{os.Interrupt, syscall.SIGTERM} {
+		t.Run(sig.String(), func(t *testing.T) {
+			home := t.TempDir()
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestCLIProcess$")
+			cmd.Env = append(os.Environ(), "GOTERMI_TEST_PROCESS=1", "HOME="+home)
+			input, err := cmd.StdinPipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer input.Close()
+			output, err := cmd.StdoutPipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			cmd.Stderr = os.Stderr
+			if err := cmd.Start(); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := input.Write([]byte("Mochi\n2\n")); err != nil {
+				t.Fatal(err)
+			}
+			scanner := bufio.NewScanner(output)
+			ready := false
+			for scanner.Scan() {
+				if strings.Contains(scanner.Text(), "ate food") {
+					ready = true
+					break
+				}
+			}
+			if !ready {
+				t.Fatal("CLI did not process action")
+			}
+			if err := cmd.Process.Signal(sig); err != nil {
+				t.Fatal(err)
+			}
+			for scanner.Scan() {
+			}
+			if err := cmd.Wait(); err != nil {
+				t.Fatalf("signal shutdown failed: %v", err)
+			}
+			data, err := os.ReadFile(filepath.Join(home, ".gotermi", "pet.json"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var pet Pet
+			if err := json.Unmarshal(data, &pet); err != nil {
+				t.Fatal(err)
+			}
+			if pet.Name != "Mochi" || pet.XP < 10 || pet.Hunger < 0 || pet.Hunger > 100 {
+				t.Fatalf("shutdown lost the completed action: %+v", pet)
+			}
+		})
+	}
+}
 
 func TestCLIProcess(t *testing.T) {
 	if os.Getenv("GOTERMI_TEST_PROCESS") == "1" {

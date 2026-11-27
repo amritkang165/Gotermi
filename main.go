@@ -201,26 +201,30 @@ func loadPet(reader *bufio.Reader) (Pet, error) {
 	return *pet, nil
 }
 
-func handleExitSignal(pet *Pet) {
-	signalChannel := make(chan os.Signal, 1)
+type inputLine struct {
+	text string
+	err  error
+}
 
-	signal.Notify(signalChannel, os.Interrupt, syscall.SIGTERM)
-
+// Only input runs in the background. Pet mutations and saves stay on the main
+// goroutine, including shutdown after an interrupt during an action.
+func readLines(reader *bufio.Reader, done <-chan struct{}) <-chan inputLine {
+	lines := make(chan inputLine)
 	go func() {
-		<-signalChannel
-
-		fmt.Println()
-		fmt.Println(Yellow + "Ctrl+C detected. Saving pet before exit..." + Reset)
-
-		fixStats(pet)
-		if !saveAndReport(*pet) {
-			os.Exit(1)
+		defer close(lines)
+		for {
+			line, err := reader.ReadString('\n')
+			select {
+			case lines <- inputLine{line, err}:
+			case <-done:
+				return
+			}
+			if err != nil {
+				return
+			}
 		}
-		fmt.Println(Green + "Pet saved successfully 💾" + Reset)
-		fmt.Println(Purple + "Bye bye from " + pet.Name + " 🐹" + Reset)
-
-		os.Exit(0)
 	}()
+	return lines
 }
 
 func getMoodFace(pet Pet) string {
@@ -389,7 +393,12 @@ func main() {
 		fmt.Fprintln(os.Stderr, "Could not load pet:", err)
 		os.Exit(1)
 	}
-	handleExitSignal(&pet)
+	signals := make(chan os.Signal, 1)
+	signal.Notify(signals, os.Interrupt, syscall.SIGTERM)
+	defer signal.Stop(signals)
+	done := make(chan struct{})
+	defer close(done)
+	lines := readLines(reader, done)
 
 	fmt.Println(Bold + Cyan + "Welcome to Gotermi 🐹" + Reset)
 	fmt.Println("Your terminal pet is alive.")
@@ -401,7 +410,23 @@ func main() {
 		showMenu()
 
 		fmt.Print(Cyan + "Enter choice: " + Reset)
-		line, err := reader.ReadString('\n')
+		var line string
+		var err error
+		select {
+		case <-signals:
+			fmt.Println(Yellow + "\nExit signal received. Saving pet before exit..." + Reset)
+			fixStats(&pet)
+			if !saveAndReport(pet) {
+				os.Exit(1)
+			}
+			fmt.Println(Green + "Pet saved successfully 💾" + Reset)
+			return
+		case input, ok := <-lines:
+			line, err = input.text, input.err
+			if !ok {
+				err = io.EOF
+			}
+		}
 		if err != nil && (err != io.EOF || strings.TrimSpace(line) == "") {
 			fixStats(&pet)
 			if !saveAndReport(pet) {
