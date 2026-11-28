@@ -80,8 +80,9 @@ func fixStats(pet *Pet) {
 	if pet.XP < 0 {
 		pet.XP = 0
 	}
-	if pet.XP > 100 {
-		pet.XP = 100
+	if pet.XP >= 100 {
+		pet.Level += pet.XP / 100
+		pet.XP %= 100
 	}
 }
 
